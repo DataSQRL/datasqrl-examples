@@ -15,5 +15,6 @@ Staging E2E job for cloud-frontend's Lake Formation test: a streaming Flink job 
 The file source keeps watching the file (`source.monitor-interval`), so the job keeps running after it read the rows.
 The package sets the warehouse and `catalog-impl`; the platform picks the Glue database and table names.
 
-`dpui1pa7to9i1daka` in the warehouse path is the data group key of the org the job is deployed in (the `cc-<key>`
-part of its Kubernetes namespaces). Update it for another data group.
+`dogbsmi4nm1iqq0ue` in the warehouse path is the data group key of the staging E2E org `frontend-test-datasqrl`
+(the `cc-<key>` part of its Kubernetes namespaces). Update it if that data group is recreated, or to deploy the job
+in another org.

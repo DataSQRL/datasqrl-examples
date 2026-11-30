@@ -18,7 +18,7 @@
   },
   "connectors": {
     "iceberg": {
-      "warehouse": "s3://staging-sqrlcloud-dataplane-cc12154a8c3778a5/dpui1pa7to9i1daka/iceberg-lake-formation-test",
+      "warehouse": "s3://staging-sqrlcloud-dataplane-cc12154a8c3778a5/dogbsmi4nm1iqq0ue/iceberg-lake-formation-test",
       "catalog-impl": "org.apache.iceberg.aws.glue.GlueCatalog"
     }
   }
