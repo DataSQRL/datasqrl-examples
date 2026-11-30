@@ -12,6 +12,9 @@ Staging E2E job for cloud-frontend's Lake Formation test: a streaming Flink job 
   the first deployment promote itself, so the view exists without a manual promote. Iceberg next to the API
   needs a query engine, hence `duckdb`.
 
+`addresses.jsonl` is `iceberg-batch`'s fixture without `zip`: schema inference types it as a number, which would
+drop leading zeros (`03301` → `3301`) in the table and the view.
+
 The file source keeps watching the file (`source.monitor-interval`), so the job keeps running after it read the rows.
 The package sets the warehouse and `catalog-impl`; the platform picks the Glue database and table names.
 
