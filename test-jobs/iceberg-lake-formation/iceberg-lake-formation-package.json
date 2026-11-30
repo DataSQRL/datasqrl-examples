@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "enabled-engines": ["flink", "postgres", "iceberg", "vertx"],
+  "enabled-engines": ["flink", "postgres", "iceberg", "duckdb", "vertx"],
   "script": {
     "main": "iceberg-lake-formation.sqrl"
   },
