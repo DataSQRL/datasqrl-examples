@@ -1,0 +1,25 @@
+{
+  "version": "1",
+  "enabled-engines": ["flink", "postgres", "iceberg", "vertx"],
+  "script": {
+    "main": "iceberg-lake-formation.sqrl"
+  },
+  "engines": {
+    "flink": {
+      "config": {
+        "execution.checkpointing.interval": "20 s"
+      },
+      "deployment": {
+        "jobmanager-size": "small",
+        "taskmanager-size": "small",
+        "taskmanager-count": 1
+      }
+    }
+  },
+  "connectors": {
+    "iceberg": {
+      "warehouse": "s3://staging-sqrlcloud-dataplane-cc12154a8c3778a5/dpui1pa7to9i1daka/iceberg-lake-formation-test",
+      "catalog-impl": "org.apache.iceberg.aws.glue.GlueCatalog"
+    }
+  }
+}

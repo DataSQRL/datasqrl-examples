@@ -1,0 +1,8 @@
+IMPORT connectors.tables.Addresses AS _Addresses;
+
+-- Iceberg: the platform registers it in the data group's Glue database and promotes a view of it.
+/*+engine(iceberg), no_query */
+AddressArchive := SELECT id, name, street, city, zip, country FROM _Addresses;
+
+-- Postgres: served by the API.
+AddressByCity := SELECT city, COUNT(*) AS total FROM _Addresses GROUP BY city;

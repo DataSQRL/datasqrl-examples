@@ -1,0 +1,4 @@
+CREATE TABLE Addresses WITH (
+  -- keeps the file source open, so the job keeps running after it read the rows
+  'source.monitor-interval' = '10 sec'
+) LIKE `addresses.jsonl`;
