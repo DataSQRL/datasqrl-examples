@@ -1,0 +1,10 @@
+IMPORT connectors.tables.Addresses AS _Addresses;
+
+-- Iceberg: the platform registers it in the data group's Glue database and promotes a view of it.
+-- Its API endpoint reads through DuckDB, which cannot read the Glue warehouse yet; the test reads the view.
+/*+engine(iceberg) */
+AddressArchive := SELECT id, name, street, city, country FROM _Addresses;
+
+-- Postgres: served by the API.
+/*+engine(postgres) */
+AddressByCity := SELECT city, COUNT(*) AS total FROM _Addresses GROUP BY city;
