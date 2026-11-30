@@ -1,13 +1,14 @@
 # Iceberg and Lake Formation test job
 
 Staging E2E job for cloud-frontend's Lake Formation test: a streaming Flink job reads the 100 rows of
-`addresses.jsonl` and writes them twice.
+`addresses.jsonl` and writes them to Iceberg and to Postgres.
 
-- `addressarchive` goes to Iceberg. The platform registers it in the data group's Glue database, and the first
-  deployment of the project promotes a view of it, `<project>_addressarchive`, which a Lake Formation reader
-  queries through Athena. Its API endpoint reads through DuckDB, which cannot read the Glue warehouse yet. It
-  stays an endpoint because a table without one (`no_query`) and without other readers is dropped from the plan.
-- `addressbycity` is computed by Postgres (`engine(postgres)`) and served by the API. The API is also what makes
+- `AddressArchive` is hinted to Iceberg. The planner stores the source rows, `_Addresses`, as the Iceberg table
+  `<deployment>__addresses` in the data group's Glue database, and serves `AddressArchive` from it through DuckDB.
+  The first deployment of the project promotes a view of that table, `<project>__addresses`, which a Lake
+  Formation reader queries through Athena. The DuckDB endpoint cannot read the Glue warehouse yet. A table hinted
+  `no_query` would not help: with no endpoint and no other reader, it is dropped from the plan.
+- `AddressByCity` is computed by Postgres (`engine(postgres)`) and served by the API. The API is also what makes
   the first deployment promote itself, so the view exists without a manual promote. Iceberg next to the API
   needs a query engine, hence `duckdb`.
 
