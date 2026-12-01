@@ -1,0 +1,34 @@
+{
+  "version": "1",
+  "enabled-engines": ["flink", "postgres", "vertx"],
+  "script": {
+    "main": "mcp-apps.sqrl",
+    "api": {
+      "v1": {
+        "operations": ["operations.graphql"],
+        "mcp-apps": "apps"
+      }
+    }
+  },
+  "engines": {
+    "flink": {
+      "deployment": {
+        "jobmanager-size": "dev",
+        "taskmanager-size": "dev",
+        "taskmanager-count": 1
+      }
+    },
+    "postgres": {
+      "deployment": {
+        "instance-size": "dev",
+        "replica-count": 0
+      }
+    },
+    "vertx": {
+      "deployment": {
+        "instance-size": "dev",
+        "instance-count": 1
+      }
+    }
+  }
+}
