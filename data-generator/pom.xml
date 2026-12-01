@@ -21,7 +21,7 @@
         <jackson.version>2.23.0</jackson.version>
         <picocli.version>4.7.7</picocli.version>
         <commons-config.version>2.15.1</commons-config.version>
-        <datafaker.version>2.7.0</datafaker.version>
+        <datafaker.version>3.0.0</datafaker.version>
         <maven-surefire-plugin.version>3.6.1</maven-surefire-plugin.version>
         <maven-jar-plugin.version>3.5.1</maven-jar-plugin.version>
         <maven-assembly-plugin.version>3.8.0</maven-assembly-plugin.version>
