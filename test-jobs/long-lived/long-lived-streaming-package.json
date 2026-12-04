@@ -10,6 +10,8 @@
         "table.exec.source.idle-timeout": "1 s"
       },
       "deployment": {
+        "jobmanager-dedicated-nodes": ["e2e"],
+        "taskmanager-dedicated-nodes": ["e2e"],
         "jobmanager-size": "dev",
         "jobmanager-cpu-request-factor": 0.1,
         "taskmanager-size": "dev",
@@ -21,14 +23,16 @@
       "deployment": {
         "instance-size": "dev",
         "cpu-request-factor": 0.1,
-        "replica-count": 1
+        "replica-count": 1,
+        "dedicated-nodes": ["e2e"]
       }
     },
     "vertx": {
       "deployment": {
         "instance-size": "dev",
         "cpu-request-factor": 0.1,
-        "instance-count": 2
+        "instance-count": 2,
+        "dedicated-nodes": ["e2e"]
       }
     }
   }

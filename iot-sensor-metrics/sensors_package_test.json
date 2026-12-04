@@ -11,16 +11,22 @@
     "flink" : {
       "config" : {
         "table.exec.source.idle-timeout": "1 s"
+      },
+      "deployment": {
+        "jobmanager-dedicated-nodes": ["e2e"],
+        "taskmanager-dedicated-nodes": ["e2e"]
       }
     },
     "postgres": {
       "deployment": {
-        "replica-count": 1
+        "replica-count": 1,
+        "dedicated-nodes": ["e2e"]
       }
     },
     "vertx": {
       "deployment": {
-        "instance-count": 2
+        "instance-count": 2,
+        "dedicated-nodes": ["e2e"]
       }
     }
   },

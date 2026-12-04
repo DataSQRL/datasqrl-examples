@@ -5,6 +5,12 @@
     "main": "oauth.sqrl"
   },
   "engines": {
+    "flink": {
+      "deployment": {
+        "jobmanager-dedicated-nodes": ["e2e"],
+        "taskmanager-dedicated-nodes": ["e2e"]
+      }
+    },
     "vertx": {
       "authKind": ["OAUTH"],
       "config": {
@@ -17,12 +23,14 @@
         }
       },
       "deployment": {
-        "instance-count": 2
+        "instance-count": 2,
+        "dedicated-nodes": ["e2e"]
       }
     },
     "postgres": {
       "deployment": {
-        "replica-count": 1
+        "replica-count": 1,
+        "dedicated-nodes": ["e2e"]
       }
     }
   }

@@ -28,6 +28,10 @@
       "config": {
         "execution.runtime-mode": "batch",
         "table.exec.source.idle-timeout": "1 ms"
+      },
+      "deployment": {
+        "jobmanager-dedicated-nodes": ["e2e"],
+        "taskmanager-dedicated-nodes": ["e2e"]
       }
     }
   }

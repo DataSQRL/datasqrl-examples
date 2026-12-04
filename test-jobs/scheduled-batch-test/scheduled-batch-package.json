@@ -11,6 +11,8 @@
         "security.delegation.tokens.enabled": false
       },
       "deployment": {
+        "jobmanager-dedicated-nodes": ["e2e"],
+        "taskmanager-dedicated-nodes": ["e2e"],
         "jobmanager-size": "small",
         "taskmanager-size": "small",
         "taskmanager-count": 1,
@@ -22,12 +24,14 @@
     },
     "postgres": {
       "deployment": {
-        "replica-count": 1
+        "replica-count": 1,
+        "dedicated-nodes": ["e2e"]
       }
     },
     "vertx": {
       "deployment": {
-        "instance-count": 2
+        "instance-count": 2,
+        "dedicated-nodes": ["e2e"]
       }
     }
   }
