@@ -400,8 +400,8 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.m2/repository
-          key: maven-${{ hashFiles('**/pom.xml', '.github/maven/Dockerfile') }}
-          restore-keys: maven-
+          key: maven-${{ matrix.project }}-${{ hashFiles(format('{0}/pom.xml', matrix.project), '.github/maven/Dockerfile') }}
+          restore-keys: maven-${{ matrix.project }}-
 
       - name: Build ${{ matrix.project }}
         run: |
