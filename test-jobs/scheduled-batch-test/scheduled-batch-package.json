@@ -19,6 +19,16 @@
           "timezone": "UTC"
         }
       }
+    },
+    "postgres": {
+      "deployment": {
+        "replica-count": 1
+      }
+    },
+    "vertx": {
+      "deployment": {
+        "instance-count": 2
+      }
     }
   }
 }

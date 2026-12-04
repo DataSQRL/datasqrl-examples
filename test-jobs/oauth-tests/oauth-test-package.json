@@ -15,6 +15,14 @@
           "authorizationServerUrl": "https://dev-x2k6ziops74yyzik.us.auth0.com/",
           "scopesSupported": ["mcp:tools", "mcp:resources"]
         }
+      },
+      "deployment": {
+        "instance-count": 2
+      }
+    },
+    "postgres": {
+      "deployment": {
+        "replica-count": 1
       }
     }
   }

@@ -9,6 +9,16 @@
       "config" : {
         "table.exec.source.idle-timeout": "5s"
       }
+    },
+    "postgres": {
+      "deployment": {
+        "replica-count": 1
+      }
+    },
+    "vertx": {
+      "deployment": {
+        "instance-count": 2
+      }
     }
   },
   "test-runner": {
