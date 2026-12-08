@@ -1,0 +1,3 @@
+Sales := SELECT * FROM (VALUES ('north', 'widget', 120.5), ('south', 'gadget', 80.0)) AS t(region, product, amount) ORDER BY region;
+
+SalesByRegion(region STRING NOT NULL) := SELECT * FROM Sales WHERE region = :region;
