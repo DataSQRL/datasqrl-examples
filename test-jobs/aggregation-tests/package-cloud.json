@@ -1,0 +1,26 @@
+{
+  "version": "1",
+  "enabled-engines": ["vertx", "iceberg", "duckdb", "flink"],
+  "script": {
+    "main": "aggregation-query-test.sqrl"
+  },
+  "engines": {
+    "flink": {
+      "config": {
+        "table.exec.source.idle-timeout": "1 s",
+        "execution.checkpointing.interval": "20 s"
+      }
+    },
+    "duckdb": {
+      "url": "jdbc:duckdb:",
+      "use-version-guessing": true,
+      "memory-limit": "1GB"
+    }
+  },
+  "connectors": {
+    "iceberg": {
+      "warehouse": "s3://sqrl-examples-data-bucket/datasqrl-examples/iceberg-cloud",
+      "catalog-impl": "org.apache.iceberg.aws.glue.GlueCatalog"
+    }
+  }
+}
