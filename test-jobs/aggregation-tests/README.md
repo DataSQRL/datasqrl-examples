@@ -56,6 +56,5 @@ curl -s http://localhost:8888/v1/graphql -H 'Content-Type: application/json' \
 
 > [!NOTE]
 > Running locally, DuckDB reads S3 with the `AWS_*` environment variables above. Deployed to a
-> cluster where the pod authenticates through IRSA, the **write** side works but DuckDB queries
-> return `HTTP 403`: its `httpfs` extension never exchanges the projected web-identity token. That
-> needs the credential-chain support in DataSQRL/sqrl#2098.
+> cluster where the pod authenticates through IRSA, DuckDB picks up the web-identity token through
+> the AWS credential chain, which SQRL configures since 0.12.5 (DataSQRL/sqrl#2098).
