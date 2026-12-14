@@ -123,6 +123,7 @@ jobs:
             test_commands: |
               compile datagen_package_local.json
               compile data_compaction_package_local.json
+              compile data_compaction_package_local.json data_compaction_package_planned_scan.json
               compile data_delete_package_local.json
 
           - example: iot-sensor

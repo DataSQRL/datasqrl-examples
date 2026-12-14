@@ -18,7 +18,9 @@
     <!-- We need to keep this in sync with the version Flink uses -->
     <hadoop-common.version>3.3.6</hadoop-common.version>
     <iceberg.version>1.12.0</iceberg.version>
+    <junit-jupiter.version>6.1.3</junit-jupiter.version>
     <maven-jar-plugin.version>3.5.1</maven-jar-plugin.version>
+    <maven-surefire-plugin.version>3.7.0</maven-surefire-plugin.version>
   </properties>
 
   <dependencies>
@@ -42,6 +44,14 @@
       <scope>provided</scope>
     </dependency>
 
+    <!-- read_iceberg_split converts Flink's internal rows with RowRowConverter -->
+    <dependency>
+      <groupId>org.apache.flink</groupId>
+      <artifactId>flink-table-runtime</artifactId>
+      <version>${flink.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-common</artifactId>
@@ -55,10 +65,37 @@
       <version>${iceberg.version}</version>
       <scope>provided</scope>
     </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit-jupiter.version}</version>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- Parquet's HadoopReadOptions needs mapreduce classes. The Flink runtime has them;
+         only the test JVM does not. -->
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-mapreduce-client-core</artifactId>
+      <version>${hadoop-common.version}</version>
+      <scope>test</scope>
+      <exclusions>
+        <exclusion>
+          <groupId>*</groupId>
+          <artifactId>*</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
   </dependencies>
 
   <build>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>${maven-surefire-plugin.version}</version>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
