@@ -1,107 +1,210 @@
--- This script runs a deduplication compaction on Iceberg tables
--- It currently assumes a single primary partition column and a single time bucket partition column based on seconds
+-- This script runs a deduplication compaction on Iceberg tables.
+-- It assumes a single primary partition column and a single time bucket partition column.
+-- Time bucket 0 holds the compacted base of a partition; writers append to buckets > 0.
+-- Time buckets are epoch milliseconds, or yyyyMMdd numbers when "timeBucketIsDate" is set.
 
 IMPORT tables.data_{{env}}.*;
 IMPORT tables.tracker_{{env}}.*;
 IMPORT udfs.read_partition_sizes;
+{{#rowTypeString}}
+IMPORT udfs.plan_iceberg_scan;
+IMPORT udfs.read_iceberg_split;
+{{/rowTypeString}}
 
--- Collect previously compacted partitions
+-- Per partition, the newest time bucket that an earlier run already merged into the base
 _PrevCompactions :=
 SELECT partition_id,
-       MAX(partition_time_bucket) AS partition_time_bucket
+       MAX(max_time_bucket) AS max_time_bucket
 FROM CompactionTracker
-WHERE `action` = 'overwrite'
+WHERE `action` IN ('overwrite', 'overwrite_empty')
+  AND table_name = '{{tableName}}'
 GROUP BY partition_id;
 
 _AllPartitions :=
-SELECT p.*
+SELECT p.partition_id, p.time_bucket, p.partition_size
 FROM (
   SELECT partition_map['{{partitionCol}}'] AS partition_id,
          CAST(partition_map['{{timeBucketCol}}'] AS BIGINT) AS time_bucket,
          partition_size
   FROM TABLE(read_partition_sizes('{{warehouse}}', '{{catalogType}}', '{{catalogName}}', '{{databaseName}}', '{{tableName}}'))
 ) p
--- filter out partitions that have been compacted already
 LEFT JOIN _PrevCompactions pc ON pc.partition_id = p.partition_id
-WHERE pc.partition_id IS NULL
-   OR pc.partition_time_bucket < p.time_bucket;
+-- keep the base, and the buckets that no earlier run has merged into it
+WHERE p.time_bucket = 0
+   OR pc.partition_id IS NULL
+   OR pc.max_time_bucket < p.time_bucket;
 
+-- Buckets after the cutoff may still receive writes, so they are left alone
 _Partitions :=
 SELECT * FROM _AllPartitions
-WHERE time_bucket <= FLOOR((CAST('${DEPLOYMENT_TIMESTAMP}' AS BIGINT) - {{bufferSeconds}} * 1000) / ({{bucketSeconds}} * 1000)) * {{bucketSeconds}} * 1000;
+WHERE time_bucket <=
+{{^timeBucketIsDate}}
+      FLOOR((CAST('${DEPLOYMENT_TIMESTAMP}' AS BIGINT) - {{bufferSeconds}} * 1000) / ({{bucketSeconds}} * 1000)) * {{bucketSeconds}} * 1000
+{{/timeBucketIsDate}}
+{{#timeBucketIsDate}}
+      CAST(FROM_UNIXTIME(FLOOR((CAST('${DEPLOYMENT_TIMESTAMP}' AS BIGINT) - {{bufferSeconds}} * 1000) / ({{bucketSeconds}} * 1000)) * {{bucketSeconds}}, 'yyyyMMdd') AS BIGINT)
+{{/timeBucketIsDate}};
 
+-- One row per partition that has new data
 _PartitionSizing :=
 SELECT partition_id,
-       time_bucket,
        SUM(CASE WHEN time_bucket = 0 THEN partition_size ELSE 0 END) AS base_size,
-       SUM(CASE WHEN time_bucket > 0 THEN partition_size ELSE 0 END) AS new_size
+       SUM(CASE WHEN time_bucket > 0 THEN partition_size ELSE 0 END) AS new_size,
+       MIN(CASE WHEN time_bucket > 0 THEN time_bucket END) AS min_new_time_bucket,
+       MAX(CASE WHEN time_bucket > 0 THEN time_bucket END) AS max_new_time_bucket
 FROM _Partitions
-GROUP BY partition_id, time_bucket;
+GROUP BY partition_id
+HAVING SUM(CASE WHEN time_bucket > 0 THEN partition_size ELSE 0 END) > 0;
 
+-- Sizes are divided down to MB as DOUBLE: multiplying the MB settings up to bytes is INT
+-- arithmetic and overflows from 2048 MB
 _PartitionSizing.total_size := base_size + new_size;
 _PartitionSizing.new_rel_percentage := CAST(new_size AS DOUBLE) / GREATEST(total_size, 1) * 100;
-_PartitionSizing.new_abs_percentage := CAST(new_size AS DOUBLE) / ({{newDataNormalizerInMB}} * 1024 * 1024) * 100;
-_PartitionSizing.score := new_rel_percentage + new_abs_percentage;
+_PartitionSizing.new_abs_percentage := CAST(new_size AS DOUBLE) / 1024 / 1024 / {{newDataNormalizerInMB}} * 100;
 
+-- The partition id breaks score ties, so that both window functions see the same order
 _PartitionPriority :=
 SELECT partition_id,
-       time_bucket,
-       new_size,
+       base_size,
        total_size,
+       min_new_time_bucket,
+       max_new_time_bucket,
        new_rel_percentage,
        new_abs_percentage,
-       new_rel_percentage + new_abs_percentage AS score,
-       ROW_NUMBER() OVER (ORDER BY (new_rel_percentage + new_abs_percentage) DESC) AS row_num,
+       ROW_NUMBER() OVER (ORDER BY (new_rel_percentage + new_abs_percentage) DESC, partition_id ASC) AS row_num,
        SUM(total_size) OVER (
-         ORDER BY (new_rel_percentage + new_abs_percentage) DESC
+         ORDER BY (new_rel_percentage + new_abs_percentage) DESC, partition_id ASC
          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_total_size
 FROM _PartitionSizing;
 
+-- New data per bucket, accumulated from the oldest bucket of each partition
+_PartitionBucketSizes :=
+SELECT partition_id,
+       time_bucket,
+       SUM(partition_size) AS bucket_size
+FROM _Partitions
+WHERE time_bucket > 0
+GROUP BY partition_id, time_bucket;
+
+_PartitionBucketCum :=
+SELECT partition_id,
+       time_bucket,
+       SUM(bucket_size) OVER (
+         PARTITION BY partition_id
+         ORDER BY time_bucket ASC
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_new_size
+FROM _PartitionBucketSizes;
+
+-- When the top partition alone is over budget, compact only its oldest buckets:
+-- the newest bucket up to which base + new data still fit the budget
+_PartialCutoff :=
+SELECT pp.partition_id,
+       MAX(bc.time_bucket) AS partial_time_bucket
+FROM _PartitionPriority pp
+JOIN _PartitionBucketCum bc ON bc.partition_id = pp.partition_id
+WHERE pp.row_num = 1
+  AND CAST(pp.total_size AS DOUBLE) / 1024 / 1024 > {{maxTotalPartitionSizeInMB}}
+  AND CAST(pp.base_size + bc.cumulative_new_size AS DOUBLE) / 1024 / 1024 <= {{maxTotalPartitionSizeInMB}}
+GROUP BY pp.partition_id;
+
+-- Partitions are taken in priority order while they fit the budget. The top partition is
+-- always taken, so that every run makes progress: in full if it fits, otherwise up to the
+-- partial cutoff, and if not even its oldest bucket fits next to the base, that bucket alone.
 _PartitionsToCompact :=
-SELECT DISTINCT '{{tableName}}' AS table_name,
-                '${DEPLOYMENT_ID}' AS job_id,
-                partition_id,
-                time_bucket,
-                new_rel_percentage,
-                new_abs_percentage,
-                FLOOR((CAST('${DEPLOYMENT_TIMESTAMP}' AS BIGINT) - {{bufferSeconds}} * 1000) / ({{bucketSeconds}} * 1000)) * {{bucketSeconds}} * 1000 AS max_time_bucket
-FROM _PartitionPriority
-WHERE cumulative_total_size <= {{maxTotalPartitionSizeInMB}} * 1024 * 1024
-   OR row_num <= 1;
+SELECT '{{tableName}}' AS table_name,
+       '${DEPLOYMENT_ID}' AS job_id,
+       pp.partition_id,
+       pp.new_rel_percentage,
+       pp.new_abs_percentage,
+       CASE WHEN CAST(pp.cumulative_total_size AS DOUBLE) / 1024 / 1024 <= {{maxTotalPartitionSizeInMB}}
+            THEN pp.max_new_time_bucket
+            ELSE COALESCE(pc.partial_time_bucket, pp.min_new_time_bucket)
+       END AS max_time_bucket
+FROM _PartitionPriority pp
+LEFT JOIN _PartialCutoff pc ON pc.partition_id = pp.partition_id
+WHERE CAST(pp.cumulative_total_size AS DOUBLE) / 1024 / 1024 <= {{maxTotalPartitionSizeInMB}}
+   OR pp.row_num <= 1;
 
 _PartitionsToCompact.partition_id := CAST(partition_id AS {{partitionColType}});
 
+{{#rowTypeString}}
+-- Read only the selected scope. The selection is computed at runtime, and the Iceberg source
+-- cannot push runtime values into its scan, so the join below (used when "rowTypeString" is
+-- not set) reads the whole table and discards rows at the join. plan_iceberg_scan applies the
+-- selection inside Iceberg's own scan planning and returns one row per matching data file;
+-- read_iceberg_split reads one such file. "rowTypeString" lists the table's columns with
+-- their Flink types, in the order of the table definition.
+_ScanSplits :=
+SELECT s.split_json
+FROM _PartitionsToCompact c
+CROSS JOIN LATERAL TABLE(plan_iceberg_scan(
+    '{{warehouse}}', '{{catalogType}}', '{{catalogName}}', '{{databaseName}}', '{{tableName}}',
+    '{{partitionCol}}', CAST(c.partition_id AS STRING), '{{timeBucketCol}}', c.max_time_bucket)) AS s;
+
+-- The GROUP BY forces a hash shuffle, which spreads the file reads across all subtasks
+_ScanSplitsDistributed :=
+SELECT split_json
+FROM _ScanSplits
+GROUP BY split_json;
+
+_InputData :=
+SELECT f.*
+FROM _ScanSplitsDistributed AS d
+CROSS JOIN LATERAL TABLE(read_iceberg_split(
+    '{{warehouse}}', '{{catalogType}}', '{{catalogName}}', '{{databaseName}}', '{{tableName}}',
+    '{{{rowTypeString}}}', d.split_json)) AS f;
+{{/rowTypeString}}
+{{^rowTypeString}}
 _InputData :=
 SELECT /*+ BROADCAST(c) */ d.*
 FROM DedupData AS d
 JOIN _PartitionsToCompact AS c
   ON d.{{partitionCol}} = c.partition_id
  AND d.{{timeBucketCol}} <= c.max_time_bucket;
+{{/rowTypeString}}
 
 _InputData.{{timeBucketCol}} := 0;
 
-_DistInputData := DISTINCT _InputData ON {{distinctKeyCol}} ORDER BY {{timestampCol}} DESC;
+-- Latest row per key. On equal timestamps a delete wins, so that the result is deterministic.
+_DistInputData := DISTINCT _InputData ON {{distinctKeyCol}}
+    ORDER BY {{timestampCol}} DESC{{#deleteFlagCol}}, ({{{deleteFlagCol}}}) DESC{{/deleteFlagCol}};
 
 INSERT OVERWRITE DedupData
     SELECT * FROM _DistInputData
     -- filter only when "deleteFlagCol" has a value
     {{#deleteFlagCol}}
-    WHERE {{{deleteFlagCol}}} IS NOT TRUE
+    WHERE ({{{deleteFlagCol}}}) IS NOT TRUE
     {{/deleteFlagCol}}
-    -- sort by partition column, and optionally any other column(s)
-    ORDER BY {{partitionCol}} {{#sortKey}}, {{sortKey}}{{/sortKey}};
+    -- sort by partition column, and optionally any other column(s); "skipGlobalSort" turns
+    -- the sort off, because it runs in a single task
+    {{^skipGlobalSort}}
+    ORDER BY {{partitionCol}} {{#sortKey}}, {{{sortKey}}}{{/sortKey}}
+    {{/skipGlobalSort}};
 
+-- Keep this the only other consumer of _DistInputData. With "rowTypeString" set, Flink does
+-- not reuse the table function scan, so every extra consumer reads the selected files again.
+_PartitionDeleteStats :=
+SELECT {{partitionCol}} AS partition_id,
+       COUNT(1) AS distinct_keys,
+       {{#deleteFlagCol}}SUM(CASE WHEN ({{{deleteFlagCol}}}) IS NOT TRUE THEN 1 ELSE 0 END){{/deleteFlagCol}}{{^deleteFlagCol}}COUNT(1){{/deleteFlagCol}} AS surviving_keys
+FROM _DistInputData
+GROUP BY {{partitionCol}};
+
+-- One row per compacted partition. 'overwrite_empty' means that every key ended as a delete:
+-- the overwrite then wrote no new base, and the delete job has to remove the old one as well.
+-- A selected partition whose scan returned no rows gets no row and is picked up again.
 _CompactionResult :=
-SELECT CAST(table_name AS STRING),
-       CAST(job_id AS STRING),
-       CAST(partition_id AS STRING),
+SELECT CAST(c.table_name AS STRING) AS table_name,
+       CAST(c.job_id AS STRING) AS job_id,
+       CAST(c.partition_id AS STRING) AS partition_id,
        '{{partitionCol}}' AS partition_col_name,
-       time_bucket AS partition_time_bucket,
-       new_rel_percentage,
-       new_abs_percentage,
-       max_time_bucket,
-       'overwrite' AS `action`,
+       CAST(NULL AS BIGINT) AS partition_time_bucket, -- no longer used
+       c.new_rel_percentage,
+       c.new_abs_percentage,
+       c.max_time_bucket,
+       CASE WHEN s.surviving_keys > 0 THEN 'overwrite' ELSE 'overwrite_empty' END AS `action`,
        NOW() AS action_time
-FROM _PartitionsToCompact;
+FROM _PartitionsToCompact c
+JOIN _PartitionDeleteStats s ON s.partition_id = c.partition_id;
 
 INSERT INTO CompactionTracker SELECT * FROM _CompactionResult;

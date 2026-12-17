@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.apache.flink.table.functions.ScalarFunction;
+import org.apache.iceberg.DataFile;
 import org.apache.iceberg.PartitionField;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,17 +41,9 @@ public class delete_duplicated_data extends ScalarFunction {
   private static final String DEFAULT_TIME_BUCKET = "time_bucket";
 
   /**
-   * Deletes duplicated data from an Iceberg table based on partition and time bucket constraints.
-   *
-   * @param warehouse        The warehouse path or URI for the catalog
-   * @param catalogType      The type of catalog (optional, e.g., "hadoop", "hive")
-   * @param catalogName      The name of the catalog
-   * @param databaseName     The database/schema name (optional)
-   * @param tableName        The name of the Iceberg table to delete from
-   * @param partitionColName The partition column name used to identify duplicated data
-   * @param partitionId      The partition column value to match for deletion
-   * @param maxTimeBucket    The maximum time bucket value (inclusive) for records to delete
-   * @return true if deletion was successful, false otherwise
+   * Backward-compatible overload for callers that don't distinguish an empty compaction result.
+   * Equivalent to {@code eval(..., maxTimeBucket, false)}: the time_bucket=0 base-existence guard
+   * is enforced as before.
    */
   public boolean eval(
       String warehouse,
@@ -61,6 +54,49 @@ public class delete_duplicated_data extends ScalarFunction {
       String partitionColName,
       String partitionId,
       Long maxTimeBucket) {
+    return eval(
+        warehouse,
+        catalogType,
+        catalogName,
+        databaseName,
+        tableName,
+        partitionColName,
+        partitionId,
+        maxTimeBucket,
+        Boolean.FALSE);
+  }
+
+  /**
+   * Deletes duplicated data from an Iceberg table based on partition and time bucket constraints.
+   *
+   * @param warehouse        The warehouse path or URI for the catalog
+   * @param catalogType      The type of catalog (optional, e.g., "hadoop", "hive")
+   * @param catalogName      The name of the catalog
+   * @param databaseName     The database/schema name (optional)
+   * @param tableName        The name of the Iceberg table to delete from
+   * @param partitionColName The partition column name used to identify duplicated data
+   * @param partitionId      The partition column value to match for deletion
+   * @param maxTimeBucket    The maximum time bucket value (inclusive) for records to delete
+   * @param emptyResult      True when the upstream compaction run produced no surviving rows for
+   *                         this partition (every pending record's terminal state was a soft
+   *                         delete). In that case Iceberg's dynamic overwrite never wrote a new
+   *                         base, so the time_bucket=0 base-existence guard is skipped, and the
+   *                         delete additionally purges time_bucket=0 for this partition - any
+   *                         pre-existing base still holds the rows that were just deleted, and
+   *                         with no surviving data there is nothing left to keep. Null is treated
+   *                         as false.
+   * @return true if deletion was successful, false otherwise
+   */
+  public boolean eval(
+      String warehouse,
+      @Nullable String catalogType,
+      String catalogName,
+      @Nullable String databaseName,
+      String tableName,
+      String partitionColName,
+      String partitionId,
+      Long maxTimeBucket,
+      @Nullable Boolean emptyResult) {
 
     var invalid = new ArrayList<String>();
     if (warehouse == null) invalid.add("warehouse");
@@ -74,22 +110,41 @@ public class delete_duplicated_data extends ScalarFunction {
       return false;
     }
 
+    var purgeBase = Boolean.TRUE.equals(emptyResult);
+
     try {
       Function<Table, Boolean> delFn =
           table -> {
             var spec = table.spec();
             var timeBucketCol = findTimeBucketColumn(spec, Set.of(partitionColName));
 
-            // If no time bucket column found, cannot proceed
             if (timeBucketCol == null) {
               return false;
             }
 
-            // Build delete expression
-            var delExpr = buildGeneralizedPartitionDelete(
-                spec, Set.of(Map.of(partitionColName, partitionId)), timeBucketCol, maxTimeBucket);
+            if (!purgeBase
+                && !baseExistsForPartition(table, partitionColName, partitionId, timeBucketCol)) {
+              LOG.warn(
+                  "No time_bucket=0 base rows found for {}={}; skipping delete this run so"
+                      + " pending data isn't purged before a compacted copy exists",
+                  partitionColName, partitionId);
+              return false;
+            }
 
-            // Execute delete
+            if (purgeBase) {
+              LOG.info(
+                  "Partition {}={} compacted to an empty result set; purging base together with"
+                      + " pending buckets <= {}",
+                  partitionColName, partitionId, maxTimeBucket);
+            }
+
+            var delExpr = buildGeneralizedPartitionDelete(
+                spec,
+                Set.of(Map.of(partitionColName, partitionId)),
+                timeBucketCol,
+                maxTimeBucket,
+                purgeBase);
+
             var delFiles = table.newDelete().deleteFromRowFilter(delExpr);
             delFiles.commit();
 
@@ -130,15 +185,67 @@ public class delete_duplicated_data extends ScalarFunction {
     return null;
   }
 
+  /**
+   * Confirms at least one live row exists in the time_bucket = 0 base partition before letting
+   * pending (time_bucket &gt; 0) data for the same partition be purged. This is a coarse guard:
+   * it proves a base copy exists but not that every pending duplicate is represented in it (a
+   * stale base that was never refreshed with the latest pending rows would still pass). Not
+   * consulted when purging an empty-result partition - see the {@code emptyResult} eval overload.
+   */
+  private boolean baseExistsForPartition(
+      Table table, String partitionColName, String partitionId, String timeBucketCol) {
+
+    var spec = table.spec();
+    Object typedPartitionValue = castValue(spec, partitionColName, partitionId);
+    Expression baseFilter = Expressions.and(
+        Expressions.equal(partitionColName, typedPartitionValue),
+        Expressions.equal(timeBucketCol, 0));
+
+    try (var tasks = table.newScan().filter(baseFilter).planFiles()) {
+      for (var task : tasks) {
+        var timeBucketValue = extractLongPartitionValue(task.spec(), task.file(), timeBucketCol);
+        if (timeBucketValue != null && timeBucketValue == 0L) {
+          return true;
+        }
+      }
+    } catch (Exception e) {
+      LOG.warn(
+          "Failed to verify base data exists for %s=%s, skipping delete this run".formatted(
+              partitionColName, partitionId), e);
+      return false;
+    }
+    return false;
+  }
+
+  private Long extractLongPartitionValue(PartitionSpec taskSpec, DataFile file, String fieldName) {
+    for (int i = 0; i < taskSpec.fields().size(); i++) {
+      if (taskSpec.fields().get(i).name().equals(fieldName)) {
+        var value = file.partition().get(i, Object.class);
+        return value == null ? null : Long.parseLong(value.toString());
+      }
+    }
+    return null;
+  }
+
+  /**
+   * @param includeBase When true (empty-result purge case), the time_bucket lower bound is
+   *                     relaxed from {@code > 0} to {@code >= 0} so the delete also removes the
+   *                     stale time_bucket=0 base for this partition, alongside its pending
+   *                     buckets through maxTimeBucket. When false, time_bucket=0 is left alone,
+   *                     matching the original behaviour.
+   */
   private Expression buildGeneralizedPartitionDelete(
       PartitionSpec spec,
       Set<Map<String, String>> partitionMaps,
       String timeBucketCol,
-      Long maxTimeBucket) {
+      Long maxTimeBucket,
+      boolean includeBase) {
 
     // Build time bucket conditions
     Expression timeBucketExpr = Expressions.and(
-        Expressions.greaterThan(timeBucketCol, 0),
+        includeBase
+            ? Expressions.greaterThanOrEqual(timeBucketCol, 0)
+            : Expressions.greaterThan(timeBucketCol, 0),
         Expressions.lessThanOrEqual(timeBucketCol, maxTimeBucket));
 
     // If partition maps are empty (only time bucket column), return just time conditions

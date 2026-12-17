@@ -1,6 +1,10 @@
 IMPORT tables.tracker_{{env}}.*;
 IMPORT udfs.delete_duplicated_data;
 
+-- Latest tracker row per partition, if it is a compaction that still waits for its delete.
+-- The *_empty actions stay apart from the plain ones on a retry: a partition that was
+-- compacted to nothing has no base, so the base check in delete_duplicated_data would block
+-- it forever.
 _DataToDelete :=
 SELECT table_name,
        job_id,
@@ -8,7 +12,8 @@ SELECT table_name,
        partition_col_name,
        new_rel_percentage,
        new_abs_percentage,
-       max_time_bucket
+       max_time_bucket,
+       `action`
 FROM (
     SELECT table_name,
            job_id,
@@ -20,14 +25,17 @@ FROM (
            `action`,
            ROW_NUMBER() OVER (PARTITION BY table_name, partition_id ORDER BY action_time DESC) AS row_num
     FROM CompactionTracker
-    WHERE action_time < NOW() - INTERVAL '{{commitWaitSec}}' SECOND {{stopDeleteFilter}} -- time buffer to ensure commit happened and stop attempting to delete based on config
+    WHERE action_time < NOW() - INTERVAL '{{commitWaitSec}}' SECOND {{{stopDeleteFilter}}} -- time buffer to ensure commit happened and stop attempting to delete based on config
 )
-WHERE row_num = 1 AND `action` <> 'delete'; -- filter compacted partitions that haven't been deleted yet
+WHERE row_num = 1
+  AND `action` IN ('overwrite', 'overwrite_empty', 'delete_failed', 'delete_failed_empty');
 
--- TODO: Validate that the selected partitions should be deleted by checking that the last partition update time < partition 0 update time
-
+-- delete_duplicated_data checks that the partition has a base (time bucket 0) before it
+-- deletes the newer buckets. For an empty result it skips the check and deletes the base too.
 _DeleteFnResult :=
-SELECT *, delete_duplicated_data(
+SELECT *,
+       `action` IN ('overwrite_empty', 'delete_failed_empty') AS empty_result,
+       delete_duplicated_data(
                 '{{warehouse}}',
                 '{{catalogType}}',
                 '{{catalogName}}',
@@ -35,7 +43,8 @@ SELECT *, delete_duplicated_data(
                 table_name,
                 partition_col_name,
                 partition_id,
-                max_time_bucket) AS res
+                max_time_bucket,
+                `action` IN ('overwrite_empty', 'delete_failed_empty')) AS res
 FROM _DataToDelete;
 
 _DeleteResult :=
@@ -47,7 +56,9 @@ SELECT table_name,
        new_rel_percentage,
        new_abs_percentage,
        max_time_bucket,
-       CASE WHEN res = true THEN 'delete' ELSE 'delete_failed' END AS `action`,
+       CASE WHEN res = true THEN 'delete'
+            WHEN empty_result THEN 'delete_failed_empty'
+            ELSE 'delete_failed' END AS `action`,
        NOW() AS action_time
 FROM _DeleteFnResult;
 
