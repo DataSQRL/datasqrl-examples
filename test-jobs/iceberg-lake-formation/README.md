@@ -12,6 +12,10 @@ Staging E2E job for cloud-frontend's Lake Formation test: a streaming Flink job 
   the first deployment promote itself, so the view exists without a manual promote. Iceberg next to the API
   needs a query engine, hence `duckdb`.
 
+The doc comment on `CREATE TABLE Addresses` in `connectors/tables.sqrl` describes the table and its columns. The platform
+publishes it as the view's description and column comments in Glue, and the cloud-frontend test compares them word for
+word. A doc comment on the `IMPORT` does not reach the Iceberg plan.
+
 `addresses.jsonl` is `iceberg-batch`'s fixture without `zip`: schema inference types it as a number, which would
 drop leading zeros (`03301` → `3301`) in the table and the view.
 
